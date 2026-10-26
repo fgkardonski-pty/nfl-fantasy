@@ -51,7 +51,7 @@ function redraw() {
   fill(log, state.turns.length
     ? state.turns.map((t) => bubble(t.role, t.text))
     : h('div.chat-empty',
-        h('p', 'Ask about any recommendation, player or matchup. For example:'),
+        h('p', 'Coach Chip here — your AI offensive coordinator. Ask me about any recommendation, player or matchup. For example:'),
         ...['Why should I make the first move on my list?', 'Is it worth starting Michael Mayer over Harold Fannin?', 'Who is the best tight end I could pick up?']
           .map((q) => h('button.chat-suggest', { onclick: () => send(q) }, q))));
   log.scrollTop = log.scrollHeight;
@@ -59,21 +59,21 @@ function redraw() {
 
 function build() {
   input = h('textarea.chat-input', {
-    rows: 2, placeholder: 'Ask why…',
+    rows: 2, placeholder: 'Ask Coach Chip…',
     onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); } },
   });
   sendBtn = h('button.btn.primary.sm', { onclick: () => send(input.value) }, 'Ask');
   log = h('div.chat-log');
   panel = h('aside.chat-panel', { hidden: true },
     h('div.chat-head',
-      h('div', h('b', 'Ask the app'), h('div.xs.mute', 'answers use this league’s current data')),
+      h('div', h('b', 'Coach Chip'), h('div.xs.mute', 'your AI offensive coordinator · uses this league’s current data')),
       h('div.row-flex',
         h('button.btn.sm', { title: 'Start over with fresh league data', onclick: () => { state = { conversationId: null, turns: [] }; save(state); redraw(); } }, 'New chat'),
         h('button.btn.sm', { onclick: () => toggle(false), 'aria-label': 'Close' }, '✕'))),
     log,
     h('div.chat-compose', input, sendBtn));
   document.body.append(panel,
-    h('button.chat-fab', { onclick: () => toggle(), title: 'Ask the app why' }, 'Ask why?'));
+    h('button.chat-fab', { onclick: () => toggle(), title: 'Ask Coach Chip why' }, 'Ask Coach Chip'));
   redraw();
 }
 
@@ -96,7 +96,7 @@ async function send(text) {
   redraw();
   const answer = { role: 'assistant', text: '' };
   const live = bubble('assistant', '');
-  const status = h('div.chat-status', h('span.spinner'), ' thinking…');
+  const status = h('div.chat-status', h('span.spinner'), ' Coach Chip is drawing up a play…');
   log.append(live, status);
   log.scrollTop = log.scrollHeight;
 

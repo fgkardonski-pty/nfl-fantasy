@@ -93,3 +93,43 @@ test('applying writes the end state to the league file and the database', () => 
   // Re-reading the same screenshots now changes nothing.
   assert.ok(shots.propose(KEY, extracted).changes.every((c) => c.status !== 'ready'));
 });
+
+test('standings and schedule screenshots update records, waiver order and future matchups', () => {
+  const read = {
+    screenshots: [], notes: [], transactions: [], rosters: [],
+    standings: [
+      { team: 'Mine', record: '6-1-0', pointsFor: '1,104.52', pointsAgainst: '980.10', waiverPriority: '14' },
+      { team: 'Team Bravo', record: '2-5-0', pointsFor: '', pointsAgainst: '', waiverPriority: '' },
+    ],
+    schedule: [
+      { week: 9, teamA: 'Mine', teamB: "Charlie's" },
+      { week: 10, teamA: 'mine', teamB: 'Team Bravo' },
+      { week: 10, teamA: 'Nobody FC', teamB: 'Mine' },
+    ],
+  };
+  const p = shots.propose(KEY, read);
+  const mine = p.changes.find((c) => c.kind === 'standings' && c.team === 'Mine');
+  assert.deepEqual(mine.fields, { wins: 6, losses: 1, ties: 0, pointsFor: 1104.52, pointsAgainst: 980.1, waiverPriority: 14 });
+  const wk10 = p.changes.find((c) => c.kind === 'schedule' && c.week === 10);
+  assert.deepEqual(wk10.pairs, [['Mine', 'Team Bravo']]);       // the unknown team is reported, not paired
+  assert.match(wk10.note, /Nobody FC/);
+
+  shots.apply(KEY, { changes: p.changes.filter((c) => c.status === 'ready') });
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const t = after.teams.find((x) => x.name === 'Mine');
+  assert.equal(t.wins, 6);
+  assert.equal(t.waiverPriority, 14);
+  assert.deepEqual(after.schedule[9], [['Mine', "Charlie's"]]);
+  const me = S.myTeam(KEY);
+  assert.equal(me.waiver_priority, 14);
+  assert.equal(me.points_for, 1104.52);
+  const opp = S.opponentForWeek(S.getLeague(KEY), me.team_key, 9);
+  assert.notEqual(opp.source, 'estimated');
+
+  // A corrected pairing for a week replaces the old one in the database too.
+  const fix = shots.propose(KEY, { ...read, standings: [], schedule: [{ week: 9, teamA: 'Mine', teamB: 'Team Bravo' }] });
+  shots.apply(KEY, { changes: fix.changes.filter((c) => c.status === 'ready') });
+  const charlie = S.getTeams(KEY).find((x) => x.name === "Charlie's");
+  const stale = S.opponentForWeek(S.getLeague(KEY), charlie.team_key, 9);
+  assert.ok(stale.source === 'estimated' || stale.oppKey !== me.team_key, "Charlie's no longer shows the old week-9 pairing");
+});

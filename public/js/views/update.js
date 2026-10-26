@@ -18,8 +18,8 @@ export async function render(root) {
   catch (err) { fill(root, errorBox(err)); return; }
 
   const head = h('div.page-head', h('div',
-    h('h2', 'Update rosters from screenshots'),
-    h('div.sub', 'Until Yahoo’s API is connected, this is how the app learns about adds, drops and lineup changes.')));
+    h('h2', 'Update league from screenshots'),
+    h('div.sub', 'Until Yahoo’s API is connected, this is how the app learns about moves, records, waiver order and the schedule.')));
 
   if (!status.available) {
     return fill(root, head, empty('◇', 'This league syncs automatically', 'Screenshot updates are only for leagues entered by hand from a league file.'));
@@ -60,7 +60,7 @@ export async function render(root) {
     ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); [...e.dataTransfer.files].forEach(addFile); },
   },
   h('div.drop-big', 'Paste with Ctrl+V, drag screenshots here, or click to choose files'),
-  h('div.small.mute', 'Works with Yahoo’s Recent Moves page, matchup pages (full rosters and records) and waiver-report emails. Several at once is fine.'));
+  h('div.small.mute', 'Works with Yahoo’s Recent Moves page, Standings (records, points and waiver order), the Schedule, matchup pages (full rosters) and waiver-report emails. Several at once is fine.'));
 
   // Snipping Tool copies to the clipboard, so pasting is the fast path.
   const onPaste = (e) => {
@@ -115,7 +115,7 @@ function reviewList(p, week) {
       h('div.todo-body',
         h('div.todo-title',
           h('b', c.team ?? c.readAs.team ?? 'Unknown team'),
-          c.kind === 'move' ? moveText(c) : rosterText(c),
+          ({ move: moveText, roster: rosterText, standings: standingsText, schedule: scheduleText })[c.kind]?.(c) ?? null,
           c.status === 'already' ? badge('ALREADY IN APP', 'dim') : c.status === 'problem' ? badge('NEEDS A LOOK', 'warn') : null),
         c.note ? h('div.small', { class: c.status === 'problem' ? 'warnc' : 'dim' }, c.note) : null));
   };
@@ -138,6 +138,19 @@ function moveText(c) {
     !c.add && !c.drop ? h('span.mute', `${c.readAs.add ?? ''} ${c.readAs.drop ?? ''}`) : null,
     c.fromTeam ? h('span.small.mute', `(from ${c.fromTeam})`) : null,
   ];
+}
+
+const FIELD = { wins: 'W', losses: 'L', ties: 'T', pointsFor: 'points for', pointsAgainst: 'points against', waiverPriority: 'waiver priority' };
+function standingsText(c) {
+  const f = c.fields ?? {};
+  const parts = [];
+  if ('wins' in f) parts.push(`record ${f.wins}-${f.losses}${f.ties ? `-${f.ties}` : ''}`);
+  for (const k of ['pointsFor', 'pointsAgainst', 'waiverPriority']) if (k in f) parts.push(`${FIELD[k]} ${f[k]}`);
+  return h('span.dim', parts.length ? ` ${parts.join(' · ')}` : ' standings');
+}
+
+function scheduleText(c) {
+  return h('span.dim', ` ${c.pairs.map(([a, b]) => `${a} vs ${b}`).join(' · ')}`);
 }
 
 function rosterText(c) {

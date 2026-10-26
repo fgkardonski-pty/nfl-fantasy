@@ -309,7 +309,8 @@ export function setupRealLeague(cfg) {
       is_mine: t.name === myName ? 1 : 0,
       faab_remaining: cfg.faabBudget ?? 100,
       waiver_priority: t.waiverPriority ?? null,
-      wins: t.wins ?? 0, losses: t.losses ?? 0, ties: t.ties ?? 0, points_for: 0, points_against: 0,
+      wins: t.wins ?? 0, losses: t.losses ?? 0, ties: t.ties ?? 0,
+      points_for: t.pointsFor ?? 0, points_against: t.pointsAgainst ?? 0,
       moves: 0, trade_count: 0, logo: null,
       division: t.division ?? divisionOf.get(t.name) ?? null,
     };
@@ -334,6 +335,10 @@ export function setupRealLeague(cfg) {
   for (const [week, pairs] of Object.entries(cfg.schedule ?? {})) {
     const w = Number(week);
     if (!Number.isFinite(w)) continue;
+    // The config is the whole truth for any week it lists: clear that week's
+    // stored pairings first, or a corrected pairing leaves the old opponents
+    // still pointing at teams that now play someone else.
+    run("DELETE FROM matchups WHERE league_key = ? AND week = ? AND source = 'config'", [leagueKey, w]);
     for (const [a, b] of pairs) {
       const ka = keyOf.get(a), kb = keyOf.get(b);
       if (!ka) unknownTeams.add(a);

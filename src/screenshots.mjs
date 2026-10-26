@@ -49,7 +49,7 @@ const SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['transactions', 'matchup', 'team_roster', 'waiver_report', 'standings', 'available_players', 'other'] },
+          kind: { type: 'string', enum: ['transactions', 'matchup', 'team_roster', 'waiver_report', 'standings', 'schedule', 'available_players', 'other'] },
           summary: { type: 'string' },
         },
         required: ['kind', 'summary'],
@@ -95,9 +95,39 @@ const SCHEMA = {
         additionalProperties: false,
       },
     },
+    standings: {
+      type: 'array',
+      description: 'One row per team from a standings table. Use empty strings for columns that are not shown.',
+      items: {
+        type: 'object',
+        properties: {
+          team: { type: 'string' },
+          record: { type: 'string', description: 'W-L-T, e.g. "5-1-0".' },
+          pointsFor: { type: 'string', description: 'Points for, as shown (e.g. "812.44"); empty if not shown.' },
+          pointsAgainst: { type: 'string', description: 'Points against, as shown; empty if not shown.' },
+          waiverPriority: { type: 'string', description: 'Waiver priority / waiver order number; empty if not shown.' },
+        },
+        required: ['team', 'record', 'pointsFor', 'pointsAgainst', 'waiverPriority'],
+        additionalProperties: false,
+      },
+    },
+    schedule: {
+      type: 'array',
+      description: 'Head-to-head matchups by week, from a schedule page or a team\'s season schedule.',
+      items: {
+        type: 'object',
+        properties: {
+          week: { type: 'integer' },
+          teamA: { type: 'string' },
+          teamB: { type: 'string' },
+        },
+        required: ['week', 'teamA', 'teamB'],
+        additionalProperties: false,
+      },
+    },
     notes: { type: 'array', items: { type: 'string' }, description: 'Anything unreadable, cut off or ambiguous.' },
   },
-  required: ['screenshots', 'transactions', 'rosters', 'notes'],
+  required: ['screenshots', 'transactions', 'rosters', 'standings', 'schedule', 'notes'],
   additionalProperties: false,
 };
 
@@ -107,6 +137,8 @@ const PROMPT = `These are screenshots from a fantasy football league platform (u
 - Waiver report emails: only the SUCCESSFUL requests are transactions. Denied requests are not.
 - Matchup and team pages: record the full roster of each team shown, with the slot of every player (starters by position slot, bench as BN, injured reserve as IR), and the team's record. Mark a roster complete only if no rows are cut off.
 - Copy names exactly as shown, including suffixes like "Jr." and nicknames. Team defenses are listed by team name with position DEF.
+- Standings pages: one row per team with its record (W-L-T), points for, points against and waiver priority, whichever of those columns are shown.
+- Schedule pages: every matchup visible, as week number and the two teams. On a single team's schedule ("Week 8 vs The Sharks"), teamA is that team - its name is usually in the page header.
 - List transactions in the order they appear: top to bottom within a screenshot, screenshots in the order given. Recent Moves pages show the newest move first.
 - Never invent a player, team or move that is not visible.`;
 
@@ -336,6 +368,56 @@ export function propose(leagueKey, extracted) {
     });
   });
 
+  // Standings: one change per team whose record, points or waiver spot differ.
+  (extracted.standings ?? []).forEach((row, i) => {
+    const team = findTeam(row.team);
+    const cfgTeam = (cfg.teams ?? []).find((t) => t.name === team);
+    const rec = /^(\d+)-(\d+)(?:-(\d+))?/.exec(row.record ?? '');
+    const num = (x) => { const v = Number(String(x ?? '').replace(/[^0-9.]/g, '')); return String(x ?? '').trim() && Number.isFinite(v) ? v : null; };
+    const next = {};
+    if (rec) Object.assign(next, { wins: Number(rec[1]), losses: Number(rec[2]), ties: Number(rec[3] ?? 0) });
+    if (num(row.pointsFor) != null) next.pointsFor = num(row.pointsFor);
+    if (num(row.pointsAgainst) != null) next.pointsAgainst = num(row.pointsAgainst);
+    if (num(row.waiverPriority) != null) next.waiverPriority = Math.round(num(row.waiverPriority));
+    const changed = cfgTeam ? Object.fromEntries(Object.entries(next).filter(([k, v]) => (cfgTeam[k] ?? null) !== v)) : next;
+    // A record travels whole: 5-1 -> 6-1 changes only "wins", but "6-?" is
+    // not something anyone can review.
+    if (['wins', 'losses', 'ties'].some((k) => k in changed)) Object.assign(changed, { wins: next.wins, losses: next.losses, ties: next.ties });
+    changes.push({
+      id: `s${i}`, kind: 'standings', team, readAs: { team: row.team }, fields: changed,
+      status: !team ? 'problem' : Object.keys(changed).length ? 'ready' : 'already',
+      note: !team ? `no team called "${row.team}"` : Object.keys(changed).length ? '' : 'Already matches the app.',
+    });
+  });
+
+  // Schedule: one change per week, with every pairing read for it.
+  const byWeek = new Map();
+  for (const m of extracted.schedule ?? []) {
+    if (!Number.isInteger(m.week) || m.week < 1) continue;
+    if (!byWeek.has(m.week)) byWeek.set(m.week, []);
+    byWeek.get(m.week).push(m);
+  }
+  for (const [week, rows] of [...byWeek.entries()].sort((a, b) => a[0] - b[0])) {
+    const pairs = [];
+    const unknown = [];
+    for (const m of rows) {
+      const a = findTeam(m.teamA), b = findTeam(m.teamB);
+      if (!a) unknown.push(m.teamA);
+      if (!b) unknown.push(m.teamB);
+      if (a && b && a !== b && !pairs.some(([x, y]) => [x, y].includes(a) || [x, y].includes(b))) pairs.push([a, b]);
+    }
+    const known = cfg.schedule?.[week] ?? [];
+    const same = (p, q) => (p[0] === q[0] && p[1] === q[1]) || (p[0] === q[1] && p[1] === q[0]);
+    const fresh = pairs.filter((p) => !known.some((q) => same(p, q)));
+    changes.push({
+      id: `w${week}`, kind: 'schedule', team: null, week, readAs: { team: `Week ${week}` }, pairs,
+      status: unknown.length && !pairs.length ? 'problem' : fresh.length ? 'ready' : 'already',
+      note: [unknown.length ? `not a team in this league: ${[...new Set(unknown)].join(', ')}` : '',
+        !fresh.length && pairs.length ? 'Already in the app.' : '',
+        week < (cfg.currentWeek ?? 1) ? 'A week already played.' : ''].filter(Boolean).join(' '),
+    });
+  }
+
   return {
     file: configPathFor(leagueKey),
     currentWeek: cfg.currentWeek ?? 1,
@@ -395,6 +477,24 @@ export function apply(leagueKey, { changes = [], currentWeek = null } = {}) {
         const t = (cfg.teams ?? []).find((x) => x.name === c.team);
         if (t) { Object.assign(t, c.record); log_.push(`${c.team}: record ${c.record.wins}-${c.record.losses}${c.record.ties ? `-${c.record.ties}` : ''}`); }
       }
+    }
+  }
+  for (const c of changes) {
+    if (c.kind === 'standings' && c.team) {
+      const t = (cfg.teams ?? []).find((x) => x.name === c.team);
+      if (t && c.fields && Object.keys(c.fields).length) {
+        Object.assign(t, c.fields);
+        log_.push(`${c.team}: ${Object.entries(c.fields).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+      }
+    }
+    if (c.kind === 'schedule' && Number.isInteger(c.week) && c.pairs?.length) {
+      cfg.schedule ??= {};
+      // A pairing read for a week replaces whatever those two teams had that
+      // week; pairings for teams not in the screenshot are kept.
+      const inRead = new Set(c.pairs.flat());
+      const kept = (cfg.schedule[c.week] ?? []).filter(([a, b]) => !inRead.has(a) && !inRead.has(b));
+      cfg.schedule[c.week] = [...kept, ...c.pairs];
+      log_.push(`week ${c.week}: ${c.pairs.map(([a, b]) => `${a} vs ${b}`).join('; ')}`);
     }
   }
   if (currentWeek && Number(currentWeek) !== cfg.currentWeek) {
