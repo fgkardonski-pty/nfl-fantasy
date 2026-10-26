@@ -101,7 +101,10 @@ export function buildApi() {
   // apply only what the manager ticked.
   r.get('/api/import/status', ({ query }) => {
     const league = requireLeague(query);
-    return { available: Boolean(screenshots.configPathFor(league.league_key)), readerEnabled: chat.isEnabled(), week: league.current_week };
+    return {
+      available: Boolean(screenshots.configPathFor(league.league_key)), readerEnabled: chat.isEnabled(), week: league.current_week,
+      history: screenshots.updateHistory(league.league_key),
+    };
   });
   r.post('/api/import/screenshots', async ({ query, body }) => {
     const league = requireLeague(query);
@@ -110,7 +113,9 @@ export function buildApi() {
   });
   r.post('/api/import/apply', ({ query, body }) => {
     const league = requireLeague(query);
-    return screenshots.apply(league.league_key, { changes: body?.changes ?? [], currentWeek: body?.currentWeek ?? null });
+    return screenshots.apply(league.league_key, {
+      changes: body?.changes ?? [], currentWeek: body?.currentWeek ?? null, screenshots: body?.screenshots ?? [],
+    });
   });
 
   /**

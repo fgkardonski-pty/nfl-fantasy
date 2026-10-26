@@ -455,6 +455,10 @@ details.more[open] > summary::before { content: '▾ '; }
 .shot-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .shot-remove { position: absolute; top: 3px; right: 3px; border: none; border-radius: 50%; width: 20px; height: 20px; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; font-size: 11px; }
 
+.history-entry { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.history-entry:last-child { border-bottom: none; }
+.history-entry ul { margin: 6px 0 0; padding-left: 18px; }
+
 /* League picker — only rendered when more than one league is loaded. */
 .league-picker { margin-bottom: 12px; }
 .league-select {

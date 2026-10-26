@@ -14,7 +14,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import fs from 'node:fs';
 import config from './config.mjs';
-import { all, meta } from './db/index.mjs';
+import { all, get, meta } from './db/index.mjs';
 import { normaliseName } from './providers/sleeper.mjs';
 import { setupRealLeague } from './realdata.mjs';
 import { httpError } from './server/router.mjs';
@@ -428,7 +428,7 @@ export function propose(leagueKey, extracted) {
 }
 
 /** Write the accepted changes to the league file and re-import it. */
-export function apply(leagueKey, { changes = [], currentWeek = null } = {}) {
+export function apply(leagueKey, { changes = [], currentWeek = null, screenshots = [] } = {}) {
   const { file, cfg } = loadConfig(leagueKey);
   const log_ = [];
   const findEntry = (team, id) => (cfg.rosters[team] ?? []).findIndex((e) => entryId(e) === id);
@@ -507,8 +507,51 @@ export function apply(leagueKey, { changes = [], currentWeek = null } = {}) {
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
   const r = setupRealLeague(cfg);
   log.info(`applied ${log_.length} screenshot changes to ${file}`);
+  recordUpdate(leagueKey, cfg.season, { changes, applied: log_, screenshots });
   return {
     ok: true, applied: log_,
     unmatched: r.rosters?.unmatched ?? [], contested: (r.rosters?.contested ?? []).map((x) => x.player),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Update history
+// ---------------------------------------------------------------------------
+
+const HISTORY_KEEP = 25;
+const historyKey = (leagueKey) => `import_log:${leagueKey}`;
+
+/**
+ * Remember what each update applied, and the newest league move it carried.
+ * That newest move is where the next screenshot of Recent Moves needs to
+ * reach back to — anything older is already in. Kept in the app database,
+ * not the league file, so it stays out of the repository like the rosters.
+ */
+function recordUpdate(leagueKey, season, { changes, applied, screenshots }) {
+  const moves = changes.filter((c) => c.kind === 'move' && (c.add || c.drop));
+  const timed = moves.map((c) => ({ c, at: parseWhen(c.when, season) })).filter((x) => x.at != null).sort((a, b) => b.at - a.at);
+  const newest = timed[0]?.c ?? null;
+  const entry = {
+    at: Date.now(),
+    applied,
+    kinds: [...new Set(changes.map((c) => c.kind))],
+    screenshots: (screenshots ?? []).map((s) => s.summary).filter(Boolean).slice(0, 12),
+    newestMove: newest ? {
+      when: newest.when, team: newest.team,
+      add: newest.add?.name ?? null, drop: newest.drop?.name ?? null,
+    } : null,
+  };
+  let log_ = [];
+  try { log_ = JSON.parse(meta.get(historyKey(leagueKey)) ?? '[]'); } catch { /* start over */ }
+  meta.set(historyKey(leagueKey), JSON.stringify([entry, ...log_].slice(0, HISTORY_KEEP)));
+}
+
+/** Past updates, newest first, and the newest league move seen across them. */
+export function updateHistory(leagueKey) {
+  let entries = [];
+  try { entries = JSON.parse(meta.get(historyKey(leagueKey)) ?? '[]'); } catch { /* none */ }
+  const season = Number(get('SELECT season FROM leagues WHERE league_key = ?', [leagueKey])?.season) || new Date().getFullYear();
+  const newestMove = entries.map((e) => e.newestMove).filter(Boolean)
+    .map((m) => ({ ...m, at: parseWhen(m.when, season) })).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0] ?? null;
+  return { entries, newestMove };
 }

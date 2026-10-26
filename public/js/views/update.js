@@ -5,7 +5,7 @@
  * what is right, apply. The review step is the feature: a misread name applied
  * blind would corrupt every recommendation built on the roster it lands in.
  */
-import { h, fill, api, loading, errorBox, badge, posEl, empty } from '../util.js';
+import { h, fill, api, loading, errorBox, badge, posEl, empty, ago } from '../util.js';
 
 // Wide screenshots are scaled down by width only: a tall Recent Moves capture
 // squeezed to fit a height limit would shrink every name past legibility.
@@ -81,6 +81,7 @@ export async function render(root) {
   }
 
   fill(root, head,
+    lastUpdates(status.history),
     h('div.card', drop, fileInput, thumbs, h('div.row-flex.mt', readBtn,
       h('span.small.mute', 'Nothing changes until you review and apply.'))),
     review);
@@ -98,7 +99,7 @@ function reviewList(p, week) {
     applyBtn.disabled = true;
     fill(result, loading('updating the league…'));
     try {
-      const r = await api('/api/import/apply', { method: 'POST', body: { changes: chosen, currentWeek: weekBox.checked ? week + 1 : null } });
+      const r = await api('/api/import/apply', { method: 'POST', body: { changes: chosen, currentWeek: weekBox.checked ? week + 1 : null, screenshots: p.screenshots } });
       fill(result, h('div.card.accent.mt',
         h('div.todo-title', `✓ League updated — ${r.applied.length} change${r.applied.length === 1 ? '' : 's'}`),
         h('ul.small.dim', r.applied.map((x) => h('li', x))),
@@ -176,4 +177,34 @@ function downscale(file) {
     img.onerror = reject;
     img.src = URL.createObjectURL(file);
   });
+}
+
+/**
+ * What the app already knows, so the next screenshot starts where the last
+ * one ended: the newest league move uploaded, then each past update.
+ */
+function lastUpdates(history) {
+  const entries = history?.entries ?? [];
+  const newest = history?.newestMove;
+  if (!entries.length) {
+    return h('div.explainer', h('b', 'No updates from this page yet. '),
+      'After your first one, this shows the newest move the app has, so you know where to start the next screenshot.');
+  }
+  const moveText = (m) => `${m.team} ${[m.add ? `added ${m.add}` : null, m.drop ? `dropped ${m.drop}` : null].filter(Boolean).join(', ')}`;
+  const when = (ts) => new Date(ts).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return h('div.card.mb',
+    h('div.section-head', { style: { marginTop: 0 } }, h('h3', 'Last uploaded'),
+      h('span.note', `last update ${ago(entries[0].at)}`)),
+    newest
+      ? h('div.todo-title', 'Newest league move in the app: ', h('b', newest.when), h('span.dim', ` — ${moveText(newest)}`))
+      : h('div.small.dim', 'No dated moves uploaded yet (standings, schedules or rosters only).'),
+    newest ? h('div.small.mute', `Next time, your Recent Moves screenshot only needs to reach back to ${newest.when}.`) : null,
+    h('details.more', { style: { marginTop: '10px' } },
+      h('summary', `Update history (${entries.length})`),
+      h('div', ...entries.map((e) => h('div.history-entry',
+        h('div.row-flex', h('b', when(e.at)), h('span.small.mute', `${e.applied.length} change${e.applied.length === 1 ? '' : 's'}`),
+          e.source === 'manual' ? badge('ENTERED BY HAND', 'dim') : null),
+        e.screenshots?.length ? h('div.xs.mute', e.screenshots.join(' · ')) : null,
+        h('ul.small.dim', e.applied.slice(0, 40).map((line) => h('li', line))),
+        e.applied.length > 40 ? h('div.xs.mute', `…and ${e.applied.length - 40} more`) : null)))));
 }

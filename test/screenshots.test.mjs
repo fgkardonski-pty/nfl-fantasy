@@ -133,3 +133,11 @@ test('standings and schedule screenshots update records, waiver order and future
   const stale = S.opponentForWeek(S.getLeague(KEY), charlie.team_key, 9);
   assert.ok(stale.source === 'estimated' || stale.oppKey !== me.team_key, "Charlie's no longer shows the old week-9 pairing");
 });
+
+test('each update is recorded, with the newest league move it carried', () => {
+  const { entries, newestMove } = shots.updateHistory(KEY);
+  assert.ok(entries.length >= 1);
+  assert.ok(entries.every((e) => Array.isArray(e.applied) && e.applied.length));
+  // The first update carried moves from Oct 20 and Oct 21; the newest is the Oct 21 waiver run.
+  assert.equal(newestMove.when, 'Oct 21, 4:43 am');
+});
