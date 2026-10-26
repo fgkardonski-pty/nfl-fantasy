@@ -300,21 +300,21 @@ export function propose(leagueKey, extracted) {
   // newest move counts; older halves are marked superseded, and moves are
   // applied oldest first.
   const seen = new Set();
-  const txs = newestFirst(extracted.transactions ?? [], cfg.season).map(({ t, i }) => {
+  const txs = newestFirst(extracted.transactions ?? [], cfg.season).map(({ t, i, at }) => {
     const add = t.add?.name ? resolvePlayer(t.add) : null;
     const drop = t.drop?.name ? resolvePlayer(t.drop) : null;
     const addStale = add && seen.has(add.player_id);
     const dropStale = drop && seen.has(drop.player_id);
     if (add) seen.add(add.player_id);
     if (drop) seen.add(drop.player_id);
-    return { t, i, rawAdd: add, rawDrop: drop, add: addStale ? null : add, drop: dropStale ? null : drop, superseded: [addStale && add.name, dropStale && drop.name].filter(Boolean) };
+    return { t, i, at: Number.isFinite(at) ? at : null, rawAdd: add, rawDrop: drop, add: addStale ? null : add, drop: dropStale ? null : drop, superseded: [addStale && add.name, dropStale && drop.name].filter(Boolean) };
   }).reverse();
   // Who holds whom as the batch plays out, oldest move first. A hidden team
   // name is recovered from this, not just from the saved rosters: the team
   // that drops a player picked up earlier in the same batch is the team that
   // picked him up.
   const sim = new Map(owner);
-  txs.forEach(({ t, i, rawAdd, rawDrop, add, drop, superseded }) => {
+  txs.forEach(({ t, i, at, rawAdd, rawDrop, add, drop, superseded }) => {
     let team = findTeam(t.team);
     let note = superseded.length ? `A newer move in these screenshots replaces the part about ${superseded.join(' and ')}.` : '';
     if (!team && rawAdd && sim.has(rawAdd.player_id) && owner.get(rawAdd.player_id) === sim.get(rawAdd.player_id)) {
@@ -325,16 +325,16 @@ export function propose(leagueKey, extracted) {
       if (rawDrop && sim.get(rawDrop.player_id) === team) sim.delete(rawDrop.player_id);
       if (rawAdd) sim.set(rawAdd.player_id, team);
     }
-    if (!team && !add && !drop && superseded.length) { changes.push({ id: `t${i}`, kind: 'move', team: null, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null }, add: null, drop: null, status: 'already', note }); return; }
+    if (!team && !add && !drop && superseded.length) { changes.push({ id: `t${i}`, kind: 'move', at, when: t.when, team: null, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null }, add: null, drop: null, status: 'already', note }); return; }
     const issues = [];
     const lost = (side) => t[side]?.name && !superseded.length && !(side === 'add' ? add : drop);
     if (lost('add')) issues.push(`can't find "${t.add.name}"${t.add.pos ? ` (${t.add.pos})` : ''}`);
     if (lost('drop')) issues.push(`can't find "${t.drop.name}"${t.drop.pos ? ` (${t.drop.pos})` : ''}`);
-    if (!add && !drop && superseded.length) { changes.push({ id: `t${i}`, kind: 'move', team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null }, add: null, drop: null, status: 'already', note }); return; }
+    if (!add && !drop && superseded.length) { changes.push({ id: `t${i}`, kind: 'move', at, team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null }, add: null, drop: null, status: 'already', note }); return; }
     if (!team) issues.push(t.team ? `no team called "${t.team}"` : 'team name not visible');
     const applied = team && (!add || owner.get(add.player_id) === team) && (!drop || owner.get(drop.player_id) !== team);
     changes.push({
-      id: `t${i}`, kind: 'move', team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null },
+      id: `t${i}`, kind: 'move', at, team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null },
       add: describe(add), addId: add?.player_id ?? null, drop: describe(drop), dropId: drop?.player_id ?? null,
       fromTeam: add && owner.has(add.player_id) && owner.get(add.player_id) !== team ? owner.get(add.player_id) : null,
       when: t.when, status: issues.length ? 'problem' : applied ? 'already' : 'ready',

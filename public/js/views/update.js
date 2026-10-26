@@ -109,23 +109,47 @@ function reviewList(p, week) {
   } }, 'Apply ticked changes');
 
   const row = (c) => {
-    const box = h('input', { type: 'checkbox', checked: c.status === 'ready' || null, disabled: c.status === 'problem' || null });
+    const box = h('input', { type: 'checkbox', checked: c.status === 'ready' || null, disabled: c.status !== 'ready' || null });
     boxes.set(c.id, box);
-    return h('label.todo', { class: c.status === 'ready' ? '' : 'done' },
+    return h('label.todo', { class: c.status === 'ready' ? '' : 'inactive' },
       box,
       h('div.todo-body',
         h('div.todo-title',
+          c.kind === 'move' ? h('span.when', c.when || 'time hidden') : null,
           h('b', c.team ?? c.readAs.team ?? 'Unknown team'),
-          ({ move: moveText, roster: rosterText, standings: standingsText, schedule: scheduleText })[c.kind]?.(c) ?? null,
-          c.status === 'already' ? badge('ALREADY IN APP', 'dim') : c.status === 'problem' ? badge('NEEDS A LOOK', 'warn') : null),
+          ({ move: moveText, roster: rosterText, standings: standingsText, schedule: scheduleText })[c.kind]?.(c) ?? null),
         c.note ? h('div.small', { class: c.status === 'problem' ? 'warnc' : 'dim' }, c.note) : null));
   };
 
+  // Moves newest first, the way Yahoo lists them; then standings, schedule
+  // and full rosters.
+  const KIND_ORDER = { move: 0, standings: 1, schedule: 2, roster: 3 };
+  const ordered = [...p.changes].sort((a, b) =>
+    (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9)
+    || (b.at ?? -Infinity) - (a.at ?? -Infinity)
+    || (a.week ?? 0) - (b.week ?? 0));
+  const group = (status) => ordered.filter((c) => c.status === status);
+  const problems = group('problem');
+  const already = group('already');
+
   return h('div',
     h('div.section-head', h('h3', 'What the screenshots show'),
-      h('span.note', `${ready.length} change${ready.length === 1 ? '' : 's'} ready · untick anything that looks wrong`)),
-    p.screenshots.length ? h('div.small.mute.mb', p.screenshots.map((s, i) => `${i + 1}. ${s.summary}`).join('  ·  ')) : null,
-    p.changes.length ? h('div.card.todos', ...p.changes.map(row)) : empty('◇', 'No roster changes found in these screenshots'),
+      h('span.note', p.screenshots.length ? p.screenshots.map((x, i) => `${i + 1}. ${x.summary}`).join('  ·  ') : '')),
+    !p.changes.length ? empty('◇', 'No league changes found in these screenshots') : null,
+
+    ready.length ? h('div',
+      h('div.group-head', h('b', `New — will be applied (${ready.length})`), h('span.small.mute', 'not in the app yet · untick anything that looks wrong')),
+      h('div.card.todos', ...group('ready').map(row))) : null,
+
+    problems.length ? h('div',
+      h('div.group-head', h('b.warnc', `Needs a look (${problems.length})`), h('span.small.mute', 'couldn’t be matched safely, so they won’t be applied — the reason is under each one')),
+      h('div.card.todos', ...problems.map(row))) : null,
+
+    already.length ? h('details.more', { style: { marginTop: '14px' } },
+      h('summary', `Already in the app (${already.length}) — nothing to do`),
+      h('div.small.mute.mb', 'These moves were uploaded before, or a newer move in these screenshots replaces them.'),
+      h('div.card.todos', ...already.map(row))) : null,
+
     p.notes.length ? h('div.explainer.mt', h('b', 'Couldn’t read everything: '), p.notes.join(' ')) : null,
     h('label.row-flex.mt.small', weekBox, `Also move the league to week ${week + 1} (do this once the week’s games are over)`),
     h('div.row-flex.mt', applyBtn),
