@@ -25,6 +25,7 @@ upsertMany('players', ['player_id', 'name', 'pos', 'nfl_team', 'status'], [
   P('p5', 'Sam Darnold', 'QB', 'SEA'), P('p6', 'Kenyon Sadiq', 'TE', 'NYJ'),
   P('d1', 'New York Jets', 'DEF', 'NYJ'), P('d2', 'Tennessee Titans', 'DEF', 'TEN'),
   P('p7', 'Tyreek Hill', 'WR', null), P('p8', 'Samaje Perine', 'RB', 'CIN'),
+  P('p9', 'Darnell Washington', 'TE', 'PIT'), P('p10', 'Darren Waller', 'TE', 'CAR'),
 ], ['player_id']);
 
 const file = path.join(tmp, 'league.json');
@@ -140,4 +141,25 @@ test('each update is recorded, with the newest league move it carried', () => {
   assert.ok(entries.every((e) => Array.isArray(e.applied) && e.applied.length));
   // The first update carried moves from Oct 20 and Oct 21; the newest is the Oct 21 waiver run.
   assert.equal(newestMove.when, 'Oct 21, 4:43 am');
+});
+
+test('a player picked up and dropped again in one batch cancels out, and says so', () => {
+  const read = {
+    screenshots: [], notes: [], rosters: [], standings: [], schedule: [],
+    transactions: [   // newest first, as Yahoo lists them
+      { team: "Charlie's", add: { name: '', pos: '', nfl: '' }, drop: { name: 'Darnell Washington', pos: 'TE', nfl: 'Pit' }, fromTeam: '', when: 'Oct 23, 2:46 pm' },
+      { team: "Charlie's", add: { name: 'Darnell Washington', pos: 'TE', nfl: 'Pit' }, drop: { name: 'Darren Waller', pos: 'TE', nfl: 'Car' }, fromTeam: '', when: 'Oct 23, 9:59 am' },
+      { team: "Charlie's", add: { name: 'Darren Waller', pos: 'TE', nfl: 'Car' }, drop: { name: '', pos: '', nfl: '' }, fromTeam: '', when: 'Oct 22, 1:00 pm' },
+    ],
+  };
+  const p = shots.propose(KEY, read);
+  const dropRow = p.changes.find((c) => c.when === 'Oct 23, 2:46 pm');
+  assert.match(dropRow.note, /cancel out/);
+  const middle = p.changes.find((c) => c.when === 'Oct 23, 9:59 am');
+  assert.equal(middle.add, null);                         // the pickup no longer counts
+  assert.equal(middle.drop?.name, 'Darren Waller');        // but the drop does
+  shots.apply(KEY, { changes: p.changes.filter((c) => c.status === 'ready') });
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const names = after.rosters["Charlie's"].map((e) => e.name);
+  assert.ok(!names.includes('Darnell Washington') && !names.includes('Darren Waller'), names.join(', '));
 });

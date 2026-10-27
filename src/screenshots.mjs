@@ -51,8 +51,9 @@ const SCHEMA = {
         properties: {
           kind: { type: 'string', enum: ['transactions', 'matchup', 'team_roster', 'waiver_report', 'standings', 'schedule', 'available_players', 'other'] },
           summary: { type: 'string' },
+          moveRows: { type: 'integer', description: 'For a Recent Moves page: how many move rows (one per team per transaction time) are visible, counted BEFORE extracting. 0 for other pages.' },
         },
-        required: ['kind', 'summary'],
+        required: ['kind', 'summary', 'moveRows'],
         additionalProperties: false,
       },
     },
@@ -133,6 +134,8 @@ const SCHEMA = {
 
 const PROMPT = `These are screenshots from a fantasy football league platform (usually Yahoo). Extract the roster information they contain.
 
+- Before extracting anything from a Recent Moves page, count its move rows and report that number as moveRows. Then extract every one of those rows, top to bottom - do not skip a row because it looks similar to another. The count of transactions you return for that page must equal moveRows unless a row is a multi-player move (below).
+- A row that adds two players, or drops two, becomes one transaction per player added (pair the drop with the first add; extra drops become drop-only transactions).
 - Recent Moves / transactions pages: each row is one move by one fantasy team. "+" lines are adds, "-" lines are drops; a row may have both. "Waiver" and "Free Agent" describe how a player was added; "To Waivers" means dropped. The team name is on the right of the row - if a popup or the edge of the image hides it, leave team empty rather than guessing.
 - Waiver report emails: only the SUCCESSFUL requests are transactions. Denied requests are not.
 - Matchup and team pages: record the full roster of each team shown, with the slot of every player (starters by position slot, bench as BN, injured reserve as IR), and the team's record. Mark a roster complete only if no rows are cut off.
@@ -140,6 +143,7 @@ const PROMPT = `These are screenshots from a fantasy football league platform (u
 - Standings pages: one row per team with its record (W-L-T), points for, points against and waiver priority, whichever of those columns are shown.
 - Schedule pages: every matchup visible, as week number and the two teams. On a single team's schedule ("Week 8 vs The Sharks"), teamA is that team - its name is usually in the page header.
 - List transactions in the order they appear: top to bottom within a screenshot, screenshots in the order given. Recent Moves pages show the newest move first.
+- Yahoo writes NFL team abbreviations in mixed case (Ari, Atl, Was, Jax, LV). That is normal; copy them and do not mention it in notes. Use notes only for rows or values you could not read.
 - Never invent a player, team or move that is not visible.`;
 
 /** Read images into structured roster data. images: [{ dataUrl }] */
@@ -160,7 +164,7 @@ export async function extract(images) {
     model: config.chatModel,
     max_tokens: 64000,
     messages: [{ role: 'user', content }],
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+    output_config: { effort: 'high', format: { type: 'json_schema', schema: SCHEMA } },
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
   });
@@ -299,15 +303,25 @@ export function propose(leagueKey, extracted) {
   // again within the batch must end up dropped, so for each player only the
   // newest move counts; older halves are marked superseded, and moves are
   // applied oldest first.
-  const seen = new Set();
+  // seen: player -> the newer move about him, so an older half can say why it
+  // no longer counts. pickedUp: player -> when he was added within the batch,
+  // so a later drop of the same player can say the two cancel out.
+  const seen = new Map();
+  const pickedUp = new Map();
+  const later = (m) => `${m.verb} again ${m.when ? `on ${m.when}` : 'later in these screenshots'}`;
   const txs = newestFirst(extracted.transactions ?? [], cfg.season).map(({ t, i, at }) => {
     const add = t.add?.name ? resolvePlayer(t.add) : null;
     const drop = t.drop?.name ? resolvePlayer(t.drop) : null;
-    const addStale = add && seen.has(add.player_id);
-    const dropStale = drop && seen.has(drop.player_id);
-    if (add) seen.add(add.player_id);
-    if (drop) seen.add(drop.player_id);
-    return { t, i, at: Number.isFinite(at) ? at : null, rawAdd: add, rawDrop: drop, add: addStale ? null : add, drop: dropStale ? null : drop, superseded: [addStale && add.name, dropStale && drop.name].filter(Boolean) };
+    const addStale = add && seen.get(add.player_id);
+    const dropStale = drop && seen.get(drop.player_id);
+    if (add) seen.set(add.player_id, { when: t.when, verb: 'picked up' });
+    if (drop) seen.set(drop.player_id, { when: t.when, verb: 'dropped' });
+    if (add) pickedUp.set(add.player_id, t.when);
+    const superseded = [
+      addStale && `${add.name} was ${later(addStale)}, so this pickup no longer changes anything.`,
+      dropStale && `${drop.name} was ${later(dropStale)}, so this drop no longer changes anything.`,
+    ].filter(Boolean);
+    return { t, i, at: Number.isFinite(at) ? at : null, rawAdd: add, rawDrop: drop, add: addStale ? null : add, drop: dropStale ? null : drop, superseded };
   }).reverse();
   // Who holds whom as the batch plays out, oldest move first. A hidden team
   // name is recovered from this, not just from the saved rosters: the team
@@ -316,7 +330,7 @@ export function propose(leagueKey, extracted) {
   const sim = new Map(owner);
   txs.forEach(({ t, i, at, rawAdd, rawDrop, add, drop, superseded }) => {
     let team = findTeam(t.team);
-    let note = superseded.length ? `A newer move in these screenshots replaces the part about ${superseded.join(' and ')}.` : '';
+    let note = superseded.join(' ');
     if (!team && rawAdd && sim.has(rawAdd.player_id) && owner.get(rawAdd.player_id) === sim.get(rawAdd.player_id)) {
       team = sim.get(rawAdd.player_id); note = `${note} Team inferred: ${team} has ${rawAdd.name}.`.trim();
     }
@@ -333,12 +347,17 @@ export function propose(leagueKey, extracted) {
     if (!add && !drop && superseded.length) { changes.push({ id: `t${i}`, kind: 'move', at, team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null }, add: null, drop: null, status: 'already', note }); return; }
     if (!team) issues.push(t.team ? `no team called "${t.team}"` : 'team name not visible');
     const applied = team && (!add || owner.get(add.player_id) === team) && (!drop || owner.get(drop.player_id) !== team);
+    // Why a drop changes nothing: either it is already in the app, or the
+    // player was picked up earlier in these same screenshots and the two cancel.
+    const alreadyWhy = (d, tm) => d && pickedUp.has(d.player_id) && pickedUp.get(d.player_id) !== t.when && owner.get(d.player_id) !== tm
+      ? `${d.name} was picked up ${pickedUp.get(d.player_id) ? `on ${pickedUp.get(d.player_id)}` : 'earlier in these screenshots'} and dropped here — the two cancel out, so the roster doesn't change.`
+      : 'Already in the app.';
     changes.push({
       id: `t${i}`, kind: 'move', at, team, readAs: { team: t.team, add: t.add?.name || null, drop: t.drop?.name || null },
       add: describe(add), addId: add?.player_id ?? null, drop: describe(drop), dropId: drop?.player_id ?? null,
       fromTeam: add && owner.has(add.player_id) && owner.get(add.player_id) !== team ? owner.get(add.player_id) : null,
       when: t.when, status: issues.length ? 'problem' : applied ? 'already' : 'ready',
-      note: [note, issues.join('; '), applied ? 'Already reflected in the app.' : ''].filter(Boolean).join(' '),
+      note: [note, issues.join('; '), applied ? alreadyWhy(drop, team) : ''].filter(Boolean).join(' '),
     });
   });
 
@@ -423,6 +442,13 @@ export function propose(leagueKey, extracted) {
     currentWeek: cfg.currentWeek ?? 1,
     screenshots: extracted.screenshots ?? [],
     notes: extracted.notes ?? [],
+    // The reader counts rows before extracting; fewer moves than rows means it
+    // skipped something, and that must be visible rather than silently lost.
+    rowCheck: (() => {
+      const counted = (extracted.screenshots ?? []).reduce((a, x) => a + (Number.isInteger(x.moveRows) ? x.moveRows : 0), 0);
+      const read = (extracted.transactions ?? []).length;
+      return counted ? { counted, read, missing: Math.max(0, counted - read) } : null;
+    })(),
     changes,
   };
 }

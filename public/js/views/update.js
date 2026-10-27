@@ -11,6 +11,13 @@ import { h, fill, api, loading, errorBox, badge, posEl, empty, ago } from '../ut
 // squeezed to fit a height limit would shrink every name past legibility.
 const MAX_WIDTH = 1800;
 
+// After an apply the page re-renders empty and ready for the next screenshot;
+// this carries the result across that re-render so it can be confirmed once.
+let flash = null;
+// One paste listener for the page, replaced on every render — re-rendering in
+// place must not stack a second one, or each paste would add every image twice.
+let pasteHandler = null;
+
 export async function render(root) {
   fill(root, loading());
   let status;
@@ -63,11 +70,18 @@ export async function render(root) {
   h('div.small.mute', 'Works with Yahoo’s Recent Moves page, Standings (records, points and waiver order), the Schedule, matchup pages (full rosters) and waiver-report emails. Several at once is fine.'));
 
   // Snipping Tool copies to the clipboard, so pasting is the fast path.
-  const onPaste = (e) => {
-    if (!root.isConnected) { document.removeEventListener('paste', onPaste); return; }
+  if (pasteHandler) document.removeEventListener('paste', pasteHandler);
+  pasteHandler = (e) => {
+    if (!root.isConnected || !location.hash.startsWith('#/update')) {
+      document.removeEventListener('paste', pasteHandler); pasteHandler = null; return;
+    }
     [...(e.clipboardData?.items ?? [])].filter((i) => i.type.startsWith('image/')).forEach((i) => addFile(i.getAsFile()));
   };
-  document.addEventListener('paste', onPaste);
+  document.addEventListener('paste', pasteHandler);
+
+  // Start over without applying anything.
+  const clearBtn = h('button.btn', { onclick: () => render(root) }, 'Clear');
+  const onApplied = (r) => { flash = r; render(root); window.scrollTo(0, 0); };
 
   async function read() {
     const batch = images.filter(Boolean);
@@ -75,20 +89,23 @@ export async function render(root) {
     fill(review, loading(`reading ${batch.length} screenshot${batch.length === 1 ? '' : 's'}… this takes about a minute`));
     try {
       const proposal = await api('/api/import/screenshots', { method: 'POST', body: { images: batch.map((dataUrl) => ({ dataUrl })) } });
-      fill(review, reviewList(proposal, status.week));
+      fill(review, reviewList(proposal, status.week, onApplied));
     } catch (err) { fill(review, errorBox(err)); }
     sync();
   }
 
+  const done = flash;
+  flash = null;
   fill(root, head,
+    done ? appliedCard(done) : null,
     lastUpdates(status.history),
-    h('div.card', drop, fileInput, thumbs, h('div.row-flex.mt', readBtn,
+    h('div.card', drop, fileInput, thumbs, h('div.row-flex.mt', readBtn, clearBtn,
       h('span.small.mute', 'Nothing changes until you review and apply.'))),
     review);
 }
 
 /** The proposed changes, each with a checkbox; problems are shown but cannot be ticked. */
-function reviewList(p, week) {
+function reviewList(p, week, onApplied) {
   const ready = p.changes.filter((c) => c.status === 'ready');
   const boxes = new Map();
   const result = h('div');
@@ -100,11 +117,7 @@ function reviewList(p, week) {
     fill(result, loading('updating the league…'));
     try {
       const r = await api('/api/import/apply', { method: 'POST', body: { changes: chosen, currentWeek: weekBox.checked ? week + 1 : null, screenshots: p.screenshots } });
-      fill(result, h('div.card.accent.mt',
-        h('div.todo-title', `✓ League updated — ${r.applied.length} change${r.applied.length === 1 ? '' : 's'}`),
-        h('ul.small.dim', r.applied.map((x) => h('li', x))),
-        r.unmatched?.length ? h('div.small.warnc', `Not matched to a player: ${r.unmatched.join(', ')}`) : null,
-        h('a.btn.mt-s', { href: '#/warroom' }, 'See this week’s plan →')));
+      onApplied(r);
     } catch (err) { fill(result, errorBox(err)); applyBtn.disabled = false; }
   } }, 'Apply ticked changes');
 
@@ -135,6 +148,9 @@ function reviewList(p, week) {
   return h('div',
     h('div.section-head', h('h3', 'What the screenshots show'),
       h('span.note', p.screenshots.length ? p.screenshots.map((x, i) => `${i + 1}. ${x.summary}`).join('  ·  ') : '')),
+    p.rowCheck?.missing ? h('div.card.warn.mb',
+      h('div.todo-title', `⚠ The screenshot shows ${p.rowCheck.counted} moves, but only ${p.rowCheck.read} were read`),
+      h('div.small.dim', 'Compare the list below with Yahoo. Click Read again to retry, or crop the screenshot to just the moves you are missing and add it.')) : null,
     !p.changes.length ? empty('◇', 'No league changes found in these screenshots') : null,
 
     ready.length ? h('div',
@@ -231,4 +247,13 @@ function lastUpdates(history) {
         e.screenshots?.length ? h('div.xs.mute', e.screenshots.join(' · ')) : null,
         h('ul.small.dim', e.applied.slice(0, 40).map((line) => h('li', line))),
         e.applied.length > 40 ? h('div.xs.mute', `…and ${e.applied.length - 40} more`) : null)))));
+}
+
+/** Shown once, at the top of the freshly reset page, after an apply. */
+function appliedCard(r) {
+  return h('div.card.accent.mb',
+    h('div.todo-title', `✓ League updated — ${r.applied.length} change${r.applied.length === 1 ? '' : 's'}. Ready for the next screenshot.`),
+    r.unmatched?.length ? h('div.small.warnc', `Not matched to a player: ${r.unmatched.join(', ')}`) : null,
+    h('div.small.mute', 'What changed is in the update history below.'),
+    h('a.btn.sm.mt-s', { href: '#/warroom' }, 'See this week’s plan →'));
 }
