@@ -163,3 +163,13 @@ test('a player picked up and dropped again in one batch cancels out, and says so
   const names = after.rosters["Charlie's"].map((e) => e.name);
   assert.ok(!names.includes('Darnell Washington') && !names.includes('Darren Waller'), names.join(', '));
 });
+
+test('the newest move read counts for the history, even when it changed nothing', () => {
+  // Every row already applied: nothing to change, but the screenshot was checked through Oct 30.
+  const r = shots.apply(KEY, { changes: [], seenMoves: [
+    { when: 'Oct 30, 2:46 pm', team: "Charlie's", add: null, drop: 'Darnell Washington' },
+    { when: 'Oct 29, 9:00 am', team: 'Mine', add: 'Zonovan Knight', drop: null },
+  ] });
+  assert.deepEqual(r.applied, []);
+  assert.equal(shots.updateHistory(KEY).newestMove.when, 'Oct 30, 2:46 pm');
+});

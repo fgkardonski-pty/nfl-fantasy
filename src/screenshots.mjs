@@ -454,7 +454,7 @@ export function propose(leagueKey, extracted) {
 }
 
 /** Write the accepted changes to the league file and re-import it. */
-export function apply(leagueKey, { changes = [], currentWeek = null, screenshots = [] } = {}) {
+export function apply(leagueKey, { changes = [], currentWeek = null, screenshots = [], seenMoves = [] } = {}) {
   const { file, cfg } = loadConfig(leagueKey);
   const log_ = [];
   const findEntry = (team, id) => (cfg.rosters[team] ?? []).findIndex((e) => entryId(e) === id);
@@ -527,13 +527,17 @@ export function apply(leagueKey, { changes = [], currentWeek = null, screenshots
     log_.push(`week ${cfg.currentWeek} → ${currentWeek}`);
     cfg.currentWeek = Number(currentWeek);
   }
-  if (!log_.length) return { ok: true, applied: [], note: 'Nothing to change.' };
+  if (!log_.length) {
+    // Nothing new, but the screenshots were still checked this far.
+    if (seenMoves.length) recordUpdate(leagueKey, cfg.season, { changes, applied: [], screenshots, seenMoves });
+    return { ok: true, applied: [], note: 'Nothing to change.' };
+  }
 
   cfg._rosters = `${cfg._rosters ?? ''} ${new Date().toISOString().slice(0, 10)}: updated from screenshots in the app (${log_.length} changes).`.trim();
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
   const r = setupRealLeague(cfg);
   log.info(`applied ${log_.length} screenshot changes to ${file}`);
-  recordUpdate(leagueKey, cfg.season, { changes, applied: log_, screenshots });
+  recordUpdate(leagueKey, cfg.season, { changes, applied: log_, screenshots, seenMoves });
   return {
     ok: true, applied: log_,
     unmatched: r.rosters?.unmatched ?? [], contested: (r.rosters?.contested ?? []).map((x) => x.player),
@@ -553,8 +557,15 @@ const historyKey = (leagueKey) => `import_log:${leagueKey}`;
  * reach back to — anything older is already in. Kept in the app database,
  * not the league file, so it stays out of the repository like the rosters.
  */
-function recordUpdate(leagueKey, season, { changes, applied, screenshots }) {
-  const moves = changes.filter((c) => c.kind === 'move' && (c.add || c.drop));
+function recordUpdate(leagueKey, season, { changes, applied, screenshots, seenMoves = [] }) {
+  // The newest move READ, not just the newest one applied: a move that changed
+  // nothing (a pickup and drop that cancel out, or one already in the app) is
+  // still covered by the screenshot, and the next one need not reach past it.
+  const moves = [
+    ...seenMoves.map((m) => ({ when: m.when, team: m.team, add: m.add, drop: m.drop })),
+    ...changes.filter((c) => c.kind === 'move' && (c.add || c.drop))
+      .map((c) => ({ when: c.when, team: c.team, add: c.add?.name ?? null, drop: c.drop?.name ?? null })),
+  ];
   const timed = moves.map((c) => ({ c, at: parseWhen(c.when, season) })).filter((x) => x.at != null).sort((a, b) => b.at - a.at);
   const newest = timed[0]?.c ?? null;
   const entry = {
@@ -564,7 +575,7 @@ function recordUpdate(leagueKey, season, { changes, applied, screenshots }) {
     screenshots: (screenshots ?? []).map((s) => s.summary).filter(Boolean).slice(0, 12),
     newestMove: newest ? {
       when: newest.when, team: newest.team,
-      add: newest.add?.name ?? null, drop: newest.drop?.name ?? null,
+      add: newest.add ?? null, drop: newest.drop ?? null,
     } : null,
   };
   let log_ = [];

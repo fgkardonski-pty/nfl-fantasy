@@ -114,7 +114,7 @@ export function buildApi() {
   r.post('/api/import/apply', ({ query, body }) => {
     const league = requireLeague(query);
     return screenshots.apply(league.league_key, {
-      changes: body?.changes ?? [], currentWeek: body?.currentWeek ?? null, screenshots: body?.screenshots ?? [],
+      changes: body?.changes ?? [], currentWeek: body?.currentWeek ?? null, screenshots: body?.screenshots ?? [], seenMoves: body?.seenMoves ?? [],
     });
   });
 

@@ -112,14 +112,18 @@ function reviewList(p, week, onApplied) {
   const weekBox = h('input', { type: 'checkbox' });
   const applyBtn = h('button.btn.primary', { onclick: async () => {
     const chosen = p.changes.filter((c) => boxes.get(c.id)?.checked);
-    if (!chosen.length && !weekBox.checked) return;
+    const seen = p.changes.filter((c) => c.kind === 'move');
+    if (!chosen.length && !weekBox.checked && !seen.length) return;
     applyBtn.disabled = true;
     fill(result, loading('updating the league…'));
     try {
-      const r = await api('/api/import/apply', { method: 'POST', body: { changes: chosen, currentWeek: weekBox.checked ? week + 1 : null, screenshots: p.screenshots } });
+      const r = await api('/api/import/apply', { method: 'POST', body: { changes: chosen, currentWeek: weekBox.checked ? week + 1 : null, screenshots: p.screenshots,
+        // Every move read, applied or not, so the history knows how far back the
+        // screenshots already reached.
+        seenMoves: p.changes.filter((c) => c.kind === 'move').map((c) => ({ when: c.when, team: c.team ?? c.readAs.team, add: c.readAs.add, drop: c.readAs.drop })) } });
       onApplied(r);
     } catch (err) { fill(result, errorBox(err)); applyBtn.disabled = false; }
-  } }, 'Apply ticked changes');
+  } }, ready.length ? 'Apply ticked changes' : 'Mark as checked');
 
   const row = (c) => {
     const box = h('input', { type: 'checkbox', checked: c.status === 'ready' || null, disabled: c.status !== 'ready' || null });
@@ -242,7 +246,7 @@ function lastUpdates(history) {
     h('details.more', { style: { marginTop: '10px' } },
       h('summary', `Update history (${entries.length})`),
       h('div', ...entries.map((e) => h('div.history-entry',
-        h('div.row-flex', h('b', when(e.at)), h('span.small.mute', `${e.applied.length} change${e.applied.length === 1 ? '' : 's'}`),
+        h('div.row-flex', h('b', when(e.at)), h('span.small.mute', e.applied.length ? `${e.applied.length} change${e.applied.length === 1 ? '' : 's'}` : 'checked — nothing new'),
           e.source === 'manual' ? badge('ENTERED BY HAND', 'dim') : null),
         e.screenshots?.length ? h('div.xs.mute', e.screenshots.join(' · ')) : null,
         h('ul.small.dim', e.applied.slice(0, 40).map((line) => h('li', line))),
