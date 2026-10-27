@@ -135,7 +135,7 @@ async function send(text) {
           status.hidden = true;
         } else if (e.type === 'tool') {
           status.hidden = false;
-          fill(status, h('span.spinner'), ({ lookup_player: ' looking up a player…', best_available: ' checking who’s available…', get_team: ' reading another team’s roster…', trade_ideas: ' looking for trades…' })[e.name] ?? ' checking…');
+          fill(status, h('span.spinner'), ({ lookup_player: ' looking up a player…', best_available: ' checking who’s available…', get_team: ' reading another team’s roster…', trade_ideas: ' looking for trades…', refresh: ' your league changed — reading the latest data…' })[e.name] ?? ' checking…');
         } else if (e.type === 'error') {
           throw new Error(e.message);
         }

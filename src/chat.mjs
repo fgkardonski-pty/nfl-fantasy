@@ -57,6 +57,7 @@ How to answer:
 - Use only numbers from the snapshot or from your tools. Never invent stats, injuries or news. If something is not in the data, say you don't have it.
 - You have a coach's voice: an occasional football expression is welcome, but the substance stays plain and every number stays exact. Never let the persona get in the way of a clear answer.
 - Lead with the direct answer, then the two or three numbers that drive it. Keep it short: a few sentences or a short list. Plain words — no "σ", "VOR" or model jargon.
+- The app's plan (plan.moves and plan.startSitChanges in the latest snapshot) is what the user sees on screen. Explain THAT plan. If you would do something different, say so explicitly - "The app recommends X; I'd consider Y instead, because..." - and never present a move of your own as the app's recommendation. When a <league_snapshot_update> arrives, use only it; if the plan changed, say what changed.
 - Be honest about margins. If a recommended move gains about a point a week or less, say it is marginal and say what it costs (for example, giving up the best bench cover at a position). It is fine to tell the user to skip a recommendation.
 - When the user asks about a player not in the snapshot, use lookup_player. For "who else is available at X", use best_available. To compare against another team or explain its odds, use get_team. For "how do I improve my chances" or anything about trades, use trade_ideas.
 - You can see every team in the league through leagueStandings and get_team - never say you lack another team's data without calling get_team first.
@@ -123,7 +124,7 @@ function playerFacts(p) {
 }
 
 /** Everything the assistant may cite, built from the same calls the pages use. */
-function snapshot(league) {
+export function snapshot(league) {
   const week = league.current_week;
   const me = S.myTeam(league.league_key);
   const plan = actionPlan(league);
@@ -304,14 +305,32 @@ export async function ask(league, { conversationId, message }, emit) {
   emit({ type: 'start', conversationId: id, fresh: convo.messages.length === 0 });
 
   const question = String(message ?? '').trim().slice(0, 4000);
-  // The snapshot travels in the first user turn only, so it is part of the
-  // fixed prefix every later turn appends to.
-  convo.messages.push(convo.messages.length === 0
-    ? { role: 'user', content: [
-        { type: 'text', text: `<league_snapshot>\n${JSON.stringify(convo.snapshot)}\n</league_snapshot>` },
+  // The snapshot travels in the first user turn, so it is part of the fixed
+  // prefix every later turn appends to. A conversation outlives the data it
+  // started with — a screenshot update or a new week changes the plan the page
+  // shows — so every later turn re-reads the league and, if anything changed,
+  // appends the new snapshot to this turn. Appending keeps the history
+  // unedited; answering from stale data had the assistant contradict the page.
+  const snapJson = JSON.stringify(convo.snapshot);
+  if (convo.messages.length === 0) {
+    convo.sentSnapshot = snapJson;
+    convo.messages.push({ role: 'user', content: [
+      { type: 'text', text: `<league_snapshot>\n${snapJson}\n</league_snapshot>` },
+      { type: 'text', text: question },
+    ] });
+  } else {
+    const fresh = JSON.stringify(snapshot(league));
+    if (fresh !== convo.sentSnapshot) {
+      convo.sentSnapshot = fresh;
+      emit({ type: 'tool', name: 'refresh' });
+      convo.messages.push({ role: 'user', content: [
+        { type: 'text', text: `<league_snapshot_update>\nThe league data changed since the last snapshot (an update, a new week or a refresh). This replaces every earlier snapshot; answers given before it may be out of date.\n${fresh}\n</league_snapshot_update>` },
         { type: 'text', text: question },
-      ] }
-    : { role: 'user', content: question });
+      ] });
+    } else {
+      convo.messages.push({ role: 'user', content: question });
+    }
+  }
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const stream = api().beta.messages.stream({
