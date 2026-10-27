@@ -126,7 +126,11 @@ export function actionPlan(league, { now = Date.now() } = {}) {
     const startingNow = new Set(lineupNow.lineup.filter((s) => s.player).map((s) => s.player.player_id));
     const activeSize = current.filter((p) => !irIds.has(p.player_id)).length;
     const drops = activeSize < rosterLimit ? [null]
-      : current.filter((p) => !startingNow.has(p.player_id) && !started(p) && !irIds.has(p.player_id));
+      // Starters are candidates too: a pickup that takes a starter's slot makes
+      // that starter the natural cut (a new defense replaces the old one), and
+      // limiting drops to the bench forced the cut onto a useful backup.
+      // Dropping a starter nobody replaces simply scores worse and loses.
+      : current.filter((p) => !started(p) && !irIds.has(p.player_id));
     const seasonBase = optimalLineup(current, league.slots, (p) => p.seasonMean).total;
     const weeklyBase = lineupNow.total;
     let choice = null;
@@ -136,8 +140,10 @@ export function actionPlan(league, { now = Date.now() } = {}) {
         const after = [...current.filter((p) => p.player_id !== drop?.player_id), add];
         const weeklyGain = optimalLineup(after.filter((p) => !started(p)), slots, (p) => p.mean).total - weeklyBase;
         const seasonGain = optimalLineup(after, league.slots, (p) => p.seasonMean).total - seasonBase;
-        const benchGain = (add.seasonMean - (drop?.seasonMean ?? 0)) * 0.15;
-        const score = weeklyGain + seasonGain + benchGain;
+        const benchGain = (usableDepth(after, irIds) - usableDepth(current, irIds)) * 0.15;
+        // Between otherwise equal drops, cut the one projecting less this week
+        // (a hair of score, too small to outweigh any real difference).
+        const score = weeklyGain + seasonGain + benchGain - 0.001 * (drop?.mean ?? 0);
         // Do not trade a future starter away to chase a one-week streamer.
         // A move must improve a lineup — this week's or the season's. A bench-only
         // reshuffle (a backup QB for the only spare kicker) is churn, not advice.
@@ -170,6 +176,30 @@ export function actionPlan(league, { now = Date.now() } = {}) {
  * swaps that takes. Without it an add reads as complete when it is only half
  * the job: claiming a defense does nothing until it replaces the one starting.
  */
+/**
+ * What a roster's players are worth as usable depth: season value, counted
+ * only for as many players per position as a lineup can ever call on (the
+ * starters plus a backup or two). Raw season value made a third defense look
+ * like an asset in a league where defenses score heavily — and the plan cut
+ * the only spare receiver to keep it, though one defense starts and a spare
+ * only ever covers a bye.
+ */
+const DEPTH_CAP = { QB: 2, RB: 4, WR: 5, TE: 2, K: 1, DEF: 2 };
+export function usableDepth(players, irIds = new Set()) {
+  const byPos = new Map();
+  for (const p of players) {
+    if (irIds.has(p.player_id)) continue;
+    if (!byPos.has(p.pos)) byPos.set(p.pos, []);
+    byPos.get(p.pos).push(p.seasonMean ?? 0);
+  }
+  let total = 0;
+  for (const [pos, values] of byPos) {
+    values.sort((a, b) => b - a);
+    total += values.slice(0, DEPTH_CAP[pos] ?? 2).reduce((a, v) => a + v, 0);
+  }
+  return total;
+}
+
 function finishPlan(response, { current, fixed, slots, started, actualIds, roster, added = new Set() }) {
   const best = optimalLineup(current.filter((p) => !started(p)), slots, (p) => p.mean);
   const lineup = [...fixed, ...best.lineup];

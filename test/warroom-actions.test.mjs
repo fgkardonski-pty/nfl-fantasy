@@ -128,3 +128,14 @@ test('overlapping refresh triggers share one in-flight job', async () => {
   assert.deepEqual(await a, await b);
   delete JOBS['test:slow'];
 });
+
+test('a third defense adds no usable depth, so a spare receiver is worth more', async () => {
+  const { usableDepth } = await import('../src/actions.mjs');
+  const P = (id, pos, seasonMean) => ({ player_id: id, pos, seasonMean });
+  const base = [P('d1', 'DEF', 31), P('d2', 'DEF', 20), P('w1', 'WR', 8)];
+  const keepWr = [...base.filter((p) => p.player_id !== 'd2'), P('d3', 'DEF', 26)];   // drop a defense
+  const keepDef = [...base.filter((p) => p.player_id !== 'w1'), P('d3', 'DEF', 26)];  // drop the receiver
+  assert.ok(usableDepth(keepWr) > usableDepth(keepDef), 'cutting the extra defense keeps more usable depth');
+  assert.equal(usableDepth([...base, P('d3', 'DEF', 26)]), 31 + 26 + 8, 'only two defenses count');
+  assert.equal(usableDepth(base, new Set(['w1'])), 31 + 20, 'IR players add no depth');
+});
