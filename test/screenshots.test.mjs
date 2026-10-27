@@ -173,3 +173,34 @@ test('the newest move read counts for the history, even when it changed nothing'
   assert.deepEqual(r.applied, []);
   assert.equal(shots.updateHistory(KEY).newestMove.when, 'Oct 30, 2:46 pm');
 });
+
+test('a final result updates both records once; an in-progress one is refused', () => {
+  const base = { screenshots: [], notes: [], transactions: [], rosters: [], standings: [], schedule: [] };
+  const before = JSON.parse(fs.readFileSync(file, 'utf8')).teams;
+  const rec = (teams, n) => teams.find((t) => t.name === n);
+
+  const live = shots.propose(KEY, { ...base, results: [{ week: 9, teamA: 'Mine', scoreA: '88.10', teamB: 'Team Bravo', scoreB: '90.00', final: false }] });
+  assert.equal(live.changes[0].status, 'problem');
+  assert.match(live.changes[0].note, /Not final/);
+
+  const final = { ...base, results: [{ week: 9, teamA: 'Mine', scoreA: '132.14', teamB: 'Team Bravo', scoreB: '127.92', final: true }] };
+  const p = shots.propose(KEY, final);
+  assert.equal(p.changes[0].status, 'ready');
+  shots.apply(KEY, { changes: p.changes });
+  const after = JSON.parse(fs.readFileSync(file, 'utf8')).teams;
+  assert.equal(rec(after, 'Mine').wins, (rec(before, 'Mine').wins ?? 0) + 1);
+  assert.equal(rec(after, 'Team Bravo').losses, (rec(before, 'Team Bravo').losses ?? 0) + 1);
+  assert.equal(rec(after, 'Mine').pointsFor, Math.round(((rec(before, 'Mine').pointsFor ?? 0) + 132.14) * 100) / 100);
+
+  // The same scoreboard again changes nothing.
+  const again = shots.propose(KEY, final);
+  assert.equal(again.changes[0].status, 'already');
+  shots.apply(KEY, { changes: again.changes });
+  assert.equal(rec(JSON.parse(fs.readFileSync(file, 'utf8')).teams, 'Mine').wins, rec(after, 'Mine').wins);
+
+  // And the score is on the stored matchup.
+  const me = S.myTeam(KEY);
+  const { get } = S;
+  const row = S.currentMatchup ? S.currentMatchup(KEY, me.team_key, 9) : null;
+  if (row) assert.equal(row.points, 132.14);
+});

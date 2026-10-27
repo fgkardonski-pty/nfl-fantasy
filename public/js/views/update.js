@@ -134,13 +134,13 @@ function reviewList(p, week, onApplied) {
         h('div.todo-title',
           c.kind === 'move' ? h('span.when', c.when || 'time hidden') : null,
           h('b', c.team ?? c.readAs.team ?? 'Unknown team'),
-          ({ move: moveText, roster: rosterText, standings: standingsText, schedule: scheduleText })[c.kind]?.(c) ?? null),
+          ({ move: moveText, roster: rosterText, standings: standingsText, schedule: scheduleText, result: resultText })[c.kind]?.(c) ?? null),
         c.note ? h('div.small', { class: c.status === 'problem' ? 'warnc' : 'dim' }, c.note) : null));
   };
 
   // Moves newest first, the way Yahoo lists them; then standings, schedule
   // and full rosters.
-  const KIND_ORDER = { move: 0, standings: 1, schedule: 2, roster: 3 };
+  const KIND_ORDER = { move: 0, result: 1, standings: 2, schedule: 3, roster: 4 };
   const ordered = [...p.changes].sort((a, b) =>
     (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9)
     || (b.at ?? -Infinity) - (a.at ?? -Infinity)
@@ -192,6 +192,12 @@ function standingsText(c) {
   if ('wins' in f) parts.push(`record ${f.wins}-${f.losses}${f.ties ? `-${f.ties}` : ''}`);
   for (const k of ['pointsFor', 'pointsAgainst', 'waiverPriority']) if (k in f) parts.push(`${FIELD[k]} ${f[k]}`);
   return h('span.dim', parts.length ? ` ${parts.join(' · ')}` : ' standings');
+}
+
+function resultText(c) {
+  const fmt = (x) => (x == null ? '?' : Number(x).toFixed(2));
+  const verdict = c.scoreA == null || c.scoreB == null ? '' : c.scoreA === c.scoreB ? ' — tie' : ` — ${c.scoreA > c.scoreB ? c.a : c.b} wins`;
+  return h('span.dim', ` ${c.a ?? '?'} ${fmt(c.scoreA)} – ${fmt(c.scoreB)} ${c.b ?? '?'}${c.final ? verdict : ' (in progress)'}`);
 }
 
 function scheduleText(c) {

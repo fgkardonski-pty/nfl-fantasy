@@ -344,8 +344,12 @@ export function setupRealLeague(cfg) {
       if (!ka) unknownTeams.add(a);
       if (!kb) unknownTeams.add(b);
       if (!ka || !kb) continue;
-      matchupRows.push({ league_key: leagueKey, week: w, team_key: ka, opp_team_key: kb, points: null, projected: null, is_playoffs: w >= (cfg.playoffStartWeek ?? 15) ? 1 : 0, source: 'config' });
-      matchupRows.push({ league_key: leagueKey, week: w, team_key: kb, opp_team_key: ka, points: null, projected: null, is_playoffs: w >= (cfg.playoffStartWeek ?? 15) ? 1 : 0, source: 'config' });
+      // A recorded final score, when the operator has uploaded one.
+      const res = (cfg.results?.[week] ?? []).find((r) => (r.a === a && r.b === b) || (r.a === b && r.b === a));
+      const ptsA = res ? (res.a === a ? res.scoreA : res.scoreB) : null;
+      const ptsB = res ? (res.a === a ? res.scoreB : res.scoreA) : null;
+      matchupRows.push({ league_key: leagueKey, week: w, team_key: ka, opp_team_key: kb, points: ptsA, projected: null, is_playoffs: w >= (cfg.playoffStartWeek ?? 15) ? 1 : 0, source: 'config' });
+      matchupRows.push({ league_key: leagueKey, week: w, team_key: kb, opp_team_key: ka, points: ptsB, projected: null, is_playoffs: w >= (cfg.playoffStartWeek ?? 15) ? 1 : 0, source: 'config' });
     }
   }
   if (matchupRows.length) {

@@ -112,6 +112,23 @@ const SCHEMA = {
         additionalProperties: false,
       },
     },
+    results: {
+      type: 'array',
+      description: 'Scores from a scoreboard or matchup page: one entry per head-to-head matchup.',
+      items: {
+        type: 'object',
+        properties: {
+          week: { type: 'integer' },
+          teamA: { type: 'string' },
+          scoreA: { type: 'string', description: 'Actual points scored so far, as shown - NOT the projection.' },
+          teamB: { type: 'string' },
+          scoreB: { type: 'string' },
+          final: { type: 'boolean', description: 'True only if the page shows the matchup or week as final/complete. Live, in-progress or projected scores are not final.' },
+        },
+        required: ['week', 'teamA', 'scoreA', 'teamB', 'scoreB', 'final'],
+        additionalProperties: false,
+      },
+    },
     schedule: {
       type: 'array',
       description: 'Head-to-head matchups by week, from a schedule page or a team\'s season schedule.',
@@ -128,7 +145,7 @@ const SCHEMA = {
     },
     notes: { type: 'array', items: { type: 'string' }, description: 'Anything unreadable, cut off or ambiguous.' },
   },
-  required: ['screenshots', 'transactions', 'rosters', 'standings', 'schedule', 'notes'],
+  required: ['screenshots', 'transactions', 'rosters', 'standings', 'schedule', 'results', 'notes'],
   additionalProperties: false,
 };
 
@@ -141,6 +158,7 @@ const PROMPT = `These are screenshots from a fantasy football league platform (u
 - Matchup and team pages: record the full roster of each team shown, with the slot of every player (starters by position slot, bench as BN, injured reserve as IR), and the team's record. Mark a roster complete only if no rows are cut off.
 - Copy names exactly as shown, including suffixes like "Jr." and nicknames. Team defenses are listed by team name with position DEF.
 - Standings pages: one row per team with its record (W-L-T), points for, points against and waiver priority, whichever of those columns are shown.
+- Scoreboard / matchup pages: put each matchup in results with both teams' actual scores (never the projection) and whether it is final. A week still in progress - live scores, "players remaining", games yet to play - is NOT final. The records shown on a scoreboard during a week are the records before that week; put them in standings only if the week is final and they already include it.
 - Schedule pages: every matchup visible, as week number and the two teams. On a single team's schedule ("Week 8 vs The Sharks"), teamA is that team - its name is usually in the page header.
 - List transactions in the order they appear: top to bottom within a screenshot, screenshots in the order given. Recent Moves pages show the newest move first.
 - Yahoo writes NFL team abbreviations in mixed case (Ari, Atl, Was, Jax, LV). That is normal; copy them and do not mention it in notes. Use notes only for rows or values you could not read.
@@ -409,6 +427,26 @@ export function propose(leagueKey, extracted) {
     });
   });
 
+  // Results: one change per matchup. A final result moves both records and
+  // both points totals; it is stored per week, so the same scoreboard read
+  // twice is recognised and never counts a win twice.
+  (extracted.results ?? []).forEach((m, i) => {
+    const a = findTeam(m.teamA), b = findTeam(m.teamB);
+    const num = (x) => { const v = Number(String(x ?? '').replace(/[^0-9.]/g, '')); return Number.isFinite(v) ? v : null; };
+    const sa = num(m.scoreA), sb = num(m.scoreB);
+    const known = (cfg.results?.[m.week] ?? []).find((r) => (r.a === a && r.b === b) || (r.a === b && r.b === a));
+    const issues = [];
+    if (!a || !b) issues.push(`not a team in this league: ${[!a && m.teamA, !b && m.teamB].filter(Boolean).join(', ')}`);
+    if (!m.final) issues.push('Not final yet - the week is still being played. Upload the scoreboard again once every game is over.');
+    if (sa == null || sb == null) issues.push('score not readable');
+    changes.push({
+      id: `x${i}`, kind: 'result', team: null, week: m.week, readAs: { team: `Week ${m.week}` },
+      a, b, scoreA: sa, scoreB: sb, final: !!m.final,
+      status: issues.length ? 'problem' : known ? 'already' : 'ready',
+      note: issues.length ? issues.join(' ') : known ? 'Result already recorded.' : '',
+    });
+  });
+
   // Schedule: one change per week, with every pairing read for it.
   const byWeek = new Map();
   for (const m of extracted.schedule ?? []) {
@@ -511,6 +549,27 @@ export function apply(leagueKey, { changes = [], currentWeek = null, screenshots
       if (t && c.fields && Object.keys(c.fields).length) {
         Object.assign(t, c.fields);
         log_.push(`${c.team}: ${Object.entries(c.fields).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+      }
+    }
+    if (c.kind === 'result' && c.final && c.a && c.b && c.scoreA != null && c.scoreB != null) {
+      cfg.results ??= {};
+      const list = (cfg.results[c.week] ??= []);
+      if (!list.some((r) => (r.a === c.a && r.b === c.b) || (r.a === c.b && r.b === c.a))) {
+        list.push({ a: c.a, scoreA: c.scoreA, b: c.b, scoreB: c.scoreB });
+        const ta = (cfg.teams ?? []).find((x) => x.name === c.a);
+        const tb = (cfg.teams ?? []).find((x) => x.name === c.b);
+        const credit = (t, own, opp) => {
+          if (!t) return;
+          t.wins = (t.wins ?? 0) + (own > opp ? 1 : 0);
+          t.losses = (t.losses ?? 0) + (own < opp ? 1 : 0);
+          t.ties = (t.ties ?? 0) + (own === opp ? 1 : 0);
+          t.pointsFor = Math.round(((t.pointsFor ?? 0) + own) * 100) / 100;
+          t.pointsAgainst = Math.round(((t.pointsAgainst ?? 0) + opp) * 100) / 100;
+        };
+        credit(ta, c.scoreA, c.scoreB);
+        credit(tb, c.scoreB, c.scoreA);
+        const winner = c.scoreA === c.scoreB ? 'tie' : `${c.scoreA > c.scoreB ? c.a : c.b} wins`;
+        log_.push(`week ${c.week}: ${c.a} ${c.scoreA} - ${c.scoreB} ${c.b} (${winner})`);
       }
     }
     if (c.kind === 'schedule' && Number.isInteger(c.week) && c.pairs?.length) {
