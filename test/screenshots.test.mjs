@@ -204,3 +204,16 @@ test('a final result updates both records once; an in-progress one is refused', 
   const row = S.currentMatchup ? S.currentMatchup(KEY, me.team_key, 9) : null;
   if (row) assert.equal(row.points, 132.14);
 });
+
+test('a not-started scoreboard fills the schedule and current records, without result warnings', () => {
+  const read = {
+    screenshots: [], notes: [], transactions: [], rosters: [], schedule: [],
+    standings: [{ team: 'Mine', record: '7-1-0', pointsFor: '', pointsAgainst: '', waiverPriority: '' }],
+    results: [{ week: 11, teamA: 'Mine', scoreA: '0.00', teamB: "Charlie's", scoreB: '0.00', final: false }],
+  };
+  const p = shots.propose(KEY, read);
+  assert.ok(!p.changes.some((c) => c.kind === 'result'), 'a week not started is not a result');
+  const wk = p.changes.find((c) => c.kind === 'schedule' && c.week === 11);
+  assert.deepEqual(wk.pairs, [['Mine', "Charlie's"]]);
+  assert.equal(wk.status, 'ready');
+});

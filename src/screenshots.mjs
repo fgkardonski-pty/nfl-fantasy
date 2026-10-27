@@ -158,7 +158,7 @@ const PROMPT = `These are screenshots from a fantasy football league platform (u
 - Matchup and team pages: record the full roster of each team shown, with the slot of every player (starters by position slot, bench as BN, injured reserve as IR), and the team's record. Mark a roster complete only if no rows are cut off.
 - Copy names exactly as shown, including suffixes like "Jr." and nicknames. Team defenses are listed by team name with position DEF.
 - Standings pages: one row per team with its record (W-L-T), points for, points against and waiver priority, whichever of those columns are shown.
-- Scoreboard / matchup pages: put each matchup in results with both teams' actual scores (never the projection) and whether it is final. A week still in progress - live scores, "players remaining", games yet to play - is NOT final. The records shown on a scoreboard during a week are the records before that week; put them in standings only if the week is final and they already include it.
+- Scoreboard / matchup pages: put each matchup in results with both teams' actual scores (never the projection) and whether it is final. A week still in progress - live scores, "players remaining", games yet to play - is NOT final. Every matchup on a scoreboard also goes in schedule (week and both teams), whether or not it has been played. The records next to each team are the records going INTO that week: put them in standings for weeks that are not final; for a final week leave standings empty (its records do not yet include that week's result).
 - Schedule pages: every matchup visible, as week number and the two teams. On a single team's schedule ("Week 8 vs The Sharks"), teamA is that team - its name is usually in the page header.
 - List transactions in the order they appear: top to bottom within a screenshot, screenshots in the order given. Recent Moves pages show the newest move first.
 - Yahoo writes NFL team abbreviations in mixed case (Ari, Atl, Was, Jax, LV). That is normal; copy them and do not mention it in notes. Use notes only for rows or values you could not read.
@@ -434,6 +434,8 @@ export function propose(leagueKey, extracted) {
     const a = findTeam(m.teamA), b = findTeam(m.teamB);
     const num = (x) => { const v = Number(String(x ?? '').replace(/[^0-9.]/g, '')); return Number.isFinite(v) ? v : null; };
     const sa = num(m.scoreA), sb = num(m.scoreB);
+    // A week not yet started is a schedule, not a result: nothing to review.
+    if (!m.final && !sa && !sb) return;
     const known = (cfg.results?.[m.week] ?? []).find((r) => (r.a === a && r.b === b) || (r.a === b && r.b === a));
     const issues = [];
     if (!a || !b) issues.push(`not a team in this league: ${[!a && m.teamA, !b && m.teamB].filter(Boolean).join(', ')}`);
@@ -449,7 +451,13 @@ export function propose(leagueKey, extracted) {
 
   // Schedule: one change per week, with every pairing read for it.
   const byWeek = new Map();
-  for (const m of extracted.schedule ?? []) {
+  // A scoreboard's pairings are schedule too, played or not: a "not started
+  // yet" week 8 scoreboard is exactly where the week 8 opponents come from.
+  const scheduleRows = [
+    ...(extracted.schedule ?? []),
+    ...(extracted.results ?? []).map((r) => ({ week: r.week, teamA: r.teamA, teamB: r.teamB })),
+  ];
+  for (const m of scheduleRows) {
     if (!Number.isInteger(m.week) || m.week < 1) continue;
     if (!byWeek.has(m.week)) byWeek.set(m.week, []);
     byWeek.get(m.week).push(m);
