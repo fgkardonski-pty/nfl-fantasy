@@ -118,12 +118,12 @@ const SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          week: { type: 'integer' },
+          week: { type: 'integer', description: 'Fantasy week of this matchup. When the page does not show a week number, infer it from the records (see prompt) — never guess N+1 for a completed scoreboard whose records already total N.' },
           teamA: { type: 'string' },
           scoreA: { type: 'string', description: 'Actual points scored so far, as shown - NOT the projection.' },
           teamB: { type: 'string' },
           scoreB: { type: 'string' },
-          final: { type: 'boolean', description: 'True only if the page shows the matchup or week as final/complete. Live, in-progress or projected scores are not final.' },
+          final: { type: 'boolean', description: 'True when every matchup on the scoreboard is complete (real scores, no live/"players remaining" cue), even if the page never says the word Final. Live, in-progress or projected-only scores are not final.' },
         },
         required: ['week', 'teamA', 'scoreA', 'teamB', 'scoreB', 'final'],
         additionalProperties: false,
@@ -158,7 +158,9 @@ const PROMPT = `These are screenshots from a fantasy football league platform (u
 - Matchup and team pages: record the full roster of each team shown, with the slot of every player (starters by position slot, bench as BN, injured reserve as IR), and the team's record. Mark a roster complete only if no rows are cut off.
 - Copy names exactly as shown, including suffixes like "Jr." and nicknames. Team defenses are listed by team name with position DEF.
 - Standings pages: one row per team with its record (W-L-T), points for, points against and waiver priority, whichever of those columns are shown.
-- Scoreboard / matchup pages: put each matchup in results with both teams' actual scores (never the projection) and whether it is final. A week still in progress - live scores, "players remaining", games yet to play - is NOT final. Every matchup on a scoreboard also goes in schedule (week and both teams), whether or not it has been played. The records next to each team are the records going INTO that week: put them in standings for weeks that are not final; for a final week leave standings empty (its records do not yet include that week's result).
+- Scoreboard / matchup pages: put each matchup in results with both teams' actual scores (never the projection) and whether it is final. A week still in progress - live scores, "players remaining", games yet to play - is NOT final. A scoreboard where every matchup already has real scores and there is no live/in-progress cue IS final, even if the page never says "Final". Every matchup on a scoreboard also goes in schedule (week and both teams), whether or not it has been played.
+- When the week number is not shown on a scoreboard, infer it from the records beside the teams. On Yahoo those records INCLUDE every matchup on that scoreboard that has already finished: if every team's W+L+T equals N and the matchups have been played (non-zero scores), the week is N — never N+1. Only a not-yet-started scoreboard (scores empty/0.00, records all total N) is week N+1.
+- Records next to teams on a scoreboard: for a final week they already include that week's result — leave standings empty (the result will update records). For a week that is not final, put the records in standings.
 - Schedule pages: every matchup visible, as week number and the two teams. On a single team's schedule ("Week 8 vs The Sharks"), teamA is that team - its name is usually in the page header.
 - List transactions in the order they appear: top to bottom within a screenshot, screenshots in the order given. Recent Moves pages show the newest move first.
 - Yahoo writes NFL team abbreviations in mixed case (Ari, Atl, Was, Jax, LV). That is normal; copy them and do not mention it in notes. Use notes only for rows or values you could not read.
@@ -301,8 +303,57 @@ function newestFirst(transactions, season) {
   });
 }
 
+/**
+ * Yahoo's completed scoreboard shows records that already include that week's
+ * result. When the week number is missing, the reader often still reports
+ * week = gamesPlayed + 1. Rewrite that to gamesPlayed when every scored
+ * matchup agrees and the records on the page all total the same N.
+ */
+export function correctScoreboardWeek(extracted) {
+  const parseGames = (record) => {
+    const m = /^(\d+)-(\d+)(?:-(\d+))?/.exec(String(record ?? '').trim());
+    if (!m) return null;
+    return Number(m[1]) + Number(m[2]) + Number(m[3] ?? 0);
+  };
+  const records = [
+    ...(extracted.standings ?? []).map((r) => parseGames(r.record)),
+    ...(extracted.rosters ?? []).map((r) => parseGames(r.record)),
+  ].filter((n) => n != null && n > 0);
+  if (!records.length) return extracted;
+  const games = records[0];
+  if (!records.every((n) => n === games)) return extracted;
+
+  const results = extracted.results ?? [];
+  if (!results.length) return extracted;
+  const weeks = [...new Set(results.map((r) => r.week))];
+  if (weeks.length !== 1 || weeks[0] !== games + 1) return extracted;
+
+  // A not-started week correctly uses week = games+1 with records totaling
+  // games and empty/zero scores — leave that alone.
+  const num = (x) => {
+    const v = Number(String(x ?? '').replace(/[^0-9.]/g, ''));
+    return Number.isFinite(v) ? v : 0;
+  };
+  if (!results.some((r) => num(r.scoreA) > 0 || num(r.scoreB) > 0)) return extracted;
+
+  const week = games;
+  const notes = [...(extracted.notes ?? []),
+    `Week corrected from ${games + 1} to ${week}: records on a completed scoreboard already include that week's result.`];
+  return {
+    ...extracted,
+    // All teams at N games means every matchup for week N is done.
+    results: results.map((r) => ({ ...r, week, final: true })),
+    schedule: (extracted.schedule ?? []).map((m) => (m.week === games + 1 ? { ...m, week } : m)),
+    // Final week's records already include the result; applying them next to
+    // the result would double-count wins. Results alone update W-L.
+    standings: [],
+    notes,
+  };
+}
+
 /** Turn extracted data into reviewable changes against the league file. */
 export function propose(leagueKey, extracted) {
+  extracted = correctScoreboardWeek(extracted);
   const { cfg } = loadConfig(leagueKey);
   const teams = Object.keys(cfg.rosters ?? {});
   const findTeam = (name) => {
@@ -551,6 +602,11 @@ export function apply(leagueKey, { changes = [], currentWeek = null, screenshots
       }
     }
   }
+  // Absolute W-L from a standings row already includes this week's result; a
+  // final result in the same batch must not also increment that team's record.
+  const absoluteRecord = new Set(changes
+    .filter((c) => c.kind === 'standings' && c.team && c.fields && 'wins' in c.fields)
+    .map((c) => c.team));
   for (const c of changes) {
     if (c.kind === 'standings' && c.team) {
       const t = (cfg.teams ?? []).find((x) => x.name === c.team);
@@ -568,9 +624,11 @@ export function apply(leagueKey, { changes = [], currentWeek = null, screenshots
         const tb = (cfg.teams ?? []).find((x) => x.name === c.b);
         const credit = (t, own, opp) => {
           if (!t) return;
-          t.wins = (t.wins ?? 0) + (own > opp ? 1 : 0);
-          t.losses = (t.losses ?? 0) + (own < opp ? 1 : 0);
-          t.ties = (t.ties ?? 0) + (own === opp ? 1 : 0);
+          if (!absoluteRecord.has(t.name)) {
+            t.wins = (t.wins ?? 0) + (own > opp ? 1 : 0);
+            t.losses = (t.losses ?? 0) + (own < opp ? 1 : 0);
+            t.ties = (t.ties ?? 0) + (own === opp ? 1 : 0);
+          }
           t.pointsFor = Math.round(((t.pointsFor ?? 0) + own) * 100) / 100;
           t.pointsAgainst = Math.round(((t.pointsAgainst ?? 0) + opp) * 100) / 100;
         };

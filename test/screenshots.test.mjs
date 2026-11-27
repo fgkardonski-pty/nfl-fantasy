@@ -217,3 +217,36 @@ test('a not-started scoreboard fills the schedule and current records, without r
   assert.deepEqual(wk.pairs, [['Mine', "Charlie's"]]);
   assert.equal(wk.status, 'ready');
 });
+
+test('a completed scoreboard with records totaling N is week N, not N+1', () => {
+  // Reader mistake mirrored from production: week missing on the page, so it
+  // inferred games+1 even though Yahoo's records already include that week.
+  const read = {
+    screenshots: [], notes: ['The week number is not shown. Week 11 is inferred because every team\'s record totals 10 games.'],
+    transactions: [], rosters: [], schedule: [
+      { week: 11, teamA: 'Mine', teamB: 'Team Bravo' },
+    ],
+    standings: [
+      { team: 'Mine', record: '8-2-0', pointsFor: '', pointsAgainst: '', waiverPriority: '' },
+      { team: 'Team Bravo', record: '6-4-0', pointsFor: '', pointsAgainst: '', waiverPriority: '' },
+      { team: "Charlie's", record: '5-5-0', pointsFor: '', pointsAgainst: '', waiverPriority: '' },
+    ],
+    results: [
+      { week: 11, teamA: 'Mine', scoreA: '154.50', teamB: 'Team Bravo', scoreB: '155.70', final: false },
+    ],
+  };
+  const fixed = shots.correctScoreboardWeek(read);
+  assert.equal(fixed.results[0].week, 10);
+  assert.equal(fixed.results[0].final, true);
+  assert.equal(fixed.schedule[0].week, 10);
+  assert.deepEqual(fixed.standings, []);
+  assert.match(fixed.notes.at(-1), /corrected from 11 to 10/);
+
+  const p = shots.propose(KEY, read);
+  const result = p.changes.find((c) => c.kind === 'result');
+  assert.equal(result.week, 10);
+  assert.equal(result.status, 'ready');
+  assert.ok(!p.changes.some((c) => c.kind === 'standings' && c.status === 'ready'));
+  const wk = p.changes.find((c) => c.kind === 'schedule' && c.week === 10);
+  assert.deepEqual(wk.pairs, [['Mine', 'Team Bravo']]);
+});

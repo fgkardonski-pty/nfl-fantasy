@@ -43,7 +43,6 @@ async function boot() {
     fill(main, errorBox(err));
     return;
   }
-  renderFoot();
   window.addEventListener('hashchange', route);
   route();
 }
@@ -120,6 +119,10 @@ async function route() {
     const viewRoot = h('div');
     wrap.appendChild(viewRoot);
     await mod.render(viewRoot, ctx);
+    // Refresh after the view so the sidebar matches whatever /api/outlook just
+    // returned (boot-only odds went stale when the 2-minute cache rolled or the
+    // research daemon invalidated a sim).
+    renderFoot();
   } catch (err) {
     fill(main, errorBox(err));
     console.error(err);
@@ -158,7 +161,7 @@ async function renderFoot() {
       foot.prepend(h('div', { style: { marginBottom: '10px' } },
         h('div.xs.mute', 'CHAMPIONSHIP ODDS'),
         h('div.mono', { style: { fontSize: '20px', fontWeight: '650', color: 'var(--accent)' } }, pct(mine.titleOdds)),
-        h('div.xs.mute', `playoffs ${pct(mine.playoffOdds, 0)}`)
+        h('div.xs.mute', `playoffs ${pct(mine.playoffOdds)}`)
       ));
     }
   } catch { /* the sidebar is a nicety; never let it break the app */ }
